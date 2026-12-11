@@ -102,7 +102,7 @@ node <skill-dir>/scripts/wizard.mjs
 node <skill-dir>/scripts/wizard.mjs --from-json spec.json   # scripted runs
 ```
 
-The wizard interviews for the scope name, `OWNS:` paths, optional `NEEDS-SCOPE` references, and gates. It fail-closes on every mistake that would bite later: ownership globs are overlap-checked against every existing declaration, dependency references must resolve to a real ledger and gate on disk, runnable gates need both halves of their oracle, and the draft must lint without errors before anything is written. Runnable oracles are sampled through the real runner first so you see `MET`/`UNMET` — preview only, nothing recorded — before confirming the write to `.unidle/<scope>/GATES.md`. Existing ledgers are never recreated; edit those directly.
+The wizard interviews for the scope name, `OWNS:` paths, optional `NEEDS-SCOPE` references, and gates. It fail-closes on every mistake that would bite later: ownership globs are overlap-checked against every existing declaration, dependency references must resolve to a real ledger and gate on disk, runnable gates need both halves of their oracle, and the draft must lint without errors before anything is written. Ordinary authoring never executes runnable oracles. `--preview` is an explicit opt-in that prints the exact command, CWD, shell, timeout, and inherited `PATH` for review. `--preview --approve-preview` records the exact preview approval outside the repository and runs the sample; no sample result is written to ledger evidence. Existing ledgers are never recreated; edit those directly.
 
 ## Approval boundary
 

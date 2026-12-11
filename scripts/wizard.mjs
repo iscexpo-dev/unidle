@@ -14,17 +14,23 @@
 // fail-closed check before it is atomically written to .unidle/<scope>/GATES.md.
 
 import { createInterface } from "node:readline";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync,
+  statSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   UNIDLE_DIR, globsOverlap, listScopes, normalizeOwnsGlob, parseGates,
-  scopeFiles, tail, validateScopeId, writeAtomic,
+  scopeFiles, sha256, tail, validateScopeId, writeAtomic,
 } from "./lib/gates.mjs";
 import { lintDocument } from "./lib/lint-rules.mjs";
-import { createRunner, DEFAULT_TIMEOUT_SECONDS, resolveShellOrThrow } from "./lib/runner.mjs";
+import { createOracle, createRunner, DEFAULT_TIMEOUT_SECONDS, resolveShellOrThrow } from "./lib/runner.mjs";
 
 const HELP = `usage: wizard.mjs [--root DIR] [--from-json FILE]
-                  [--no-preview] [--shell PATH] [--timeout SECONDS]
+                  [--preview] [--approve-preview] [--no-preview]
+                  [--shell PATH] [--timeout SECONDS]
 
 Interviews you for a new pipeline ledger and writes .unidle/<scope>/GATES.md:
 
@@ -34,7 +40,12 @@ Interviews you for a new pipeline ledger and writes .unidle/<scope>/GATES.md:
   NEEDS-SCOPE refs    scope:ledger-stem:gate-id entries, verified to exist;
                       a typo here would block the ledger forever
   gates               runnable (CHECK + EXPECT) or manual; runnable oracles
-                      are sampled live so you see MET/UNMET before writing
+                      execute only with --preview --approve-preview
+
+  --preview           show exact runnable oracles and sample them explicitly
+  --approve-preview   record exact preview approval, then execute; must follow
+                      --preview and approval outside the repository
+  --no-preview        retained compatibility alias for the default non-executing mode
 
 The draft must pass the linter with zero errors; warnings are shown as notes.
 Exit codes: 0 written (or deliberately aborted), 1 rejected draft, 2 usage.`;
@@ -74,6 +85,11 @@ try {
 }
 const fromJson = optionValue("--from-json");
 const noPreview = args.includes("--no-preview");
+const previewRequested = args.includes("--preview");
+const approvePreview = args.includes("--approve-preview");
+if (noPreview && previewRequested) usage("--no-preview and --preview are mutually exclusive");
+if (approvePreview && !previewRequested) usage("--approve-preview requires --preview");
+if (approvePreview && noPreview) usage("--approve-preview cannot be combined with --no-preview");
 const timeoutRaw = optionValue("--timeout");
 const timeoutSeconds = (() => {
   if (timeoutRaw === undefined) return DEFAULT_TIMEOUT_SECONDS;
@@ -322,6 +338,11 @@ function lintGuard(text) {
   return { ok: true, doc, errors: [], warnings: findings.filter((f) => f.level === "warn") };
 }
 
+function pathIsInside(parent, child) {
+  const rel = relative(resolve(parent), resolve(child));
+  return rel === "" || (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel));
+}
+
 // ---------------------------------------------------------------- preview
 
 async function preview(doc) {
@@ -334,12 +355,122 @@ async function preview(doc) {
   } catch (error) {
     usage(String(error.message));
   }
-  const runner = createRunner({ shell, timeoutSeconds });
   const ledgerPath = join(root, UNIDLE_DIR, spec.scope, "GATES.md");
+  const pathValue = String(process.env.PATH || "");
+  const pathTranscript = pathValue.replace(/[\r\n]/g, " ").slice(0, 800) +
+    (pathValue.length > 800 ? "..." : "");
+  const resolvedGateCwd = (gate) => gate.cwd ? resolve(root, gate.cwd) : root;
+  const oracle = createOracle({
+    shell,
+    timeoutSeconds,
+    pathValue,
+    resolveCwd: (gate) => resolvedGateCwd(gate),
+  });
+  const approvalDir = resolve(process.env.UNIDLE_APPROVAL_DIR || join(homedir(), ".unidle", "approved"));
+  if (pathIsInside(root, approvalDir)) {
+    usage("UNIDLE_APPROVAL_DIR must be outside the repository root");
+  }
+
+  function signature(gate) {
+    return sha256(JSON.stringify(oracle(ledgerPath, gate)));
+  }
+
+  function approvalPath(gate) {
+    const identity = resolve(ledgerPath) + "\0" + gate.id + "\0" + signature(gate);
+    return join(approvalDir, sha256(identity) + ".json");
+  }
+
+  function approvalExists(gate) {
+    const path = approvalPath(gate);
+    try {
+      const value = JSON.parse(readFileSync(path, "utf8"));
+      return value && value.file === resolve(ledgerPath) &&
+        value.gate === gate.id && value.signature === signature(gate);
+    } catch {
+      return false;
+    }
+  }
+
+  function ensureApprovalDir() {
+    mkdirSync(approvalDir, { recursive: true, mode: 0o700 });
+    const info = lstatSync(approvalDir);
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw new Error(approvalDir + " must be a real directory");
+    }
+  }
+
+  async function recordApproval(gate) {
+    ensureApprovalDir();
+    const token = approvalPath(gate);
+    const lock = token + ".lock";
+    const deadline = Date.now() + 10000;
+    const owner = randomBytes(16).toString("hex");
+    let fd = null;
+    for (;;) {
+      try {
+        fd = openSync(lock, "wx", 0o600);
+        break;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        try { statSync(lock); } catch (statError) {
+          if (statError.code === "ENOENT") continue;
+          throw statError;
+        }
+        if (Date.now() >= deadline) throw new Error("timed out waiting for approval lock");
+        await new Promise((done) => setTimeout(done, 20));
+      }
+    }
+    try {
+      writeFileSync(fd, JSON.stringify({ owner, pid: process.pid, at: Date.now() }));
+      const value = {
+        schema: 1,
+        file: resolve(ledgerPath),
+        gate: gate.id,
+        signature: signature(gate),
+        oracle: oracle(ledgerPath, gate),
+        approvedAt: new Date().toISOString(),
+      };
+      writeAtomic(token, JSON.stringify(value, null, 2) + "\n");
+    } finally {
+      try { closeSync(fd); } catch { /* ignore */ }
+      try {
+        const current = JSON.parse(readFileSync(lock, "utf8"));
+        if (current.owner === owner) unlinkSync(lock);
+      } catch { /* manual cleanup or a successor owns the lock */ }
+    }
+  }
+
+  function printOracle(gate) {
+    const value = oracle(ledgerPath, gate);
+    console.log("  APPROVAL REQUIRED " + gate.id);
+    console.log("    CHECK: " + value.check);
+    console.log("    EXPECT: " + value.expect);
+    console.log("    CWD: " + value.cwd);
+    console.log("    SHELL: " + value.shell);
+    console.log("    TIMEOUT: " + timeoutSeconds + "s");
+    console.log("    PATH: " + pathTranscript);
+  }
+
+  const runner = createRunner({ shell, timeoutSeconds });
   console.log("Previewing " + runnable.length + " runnable oracle" +
-    (runnable.length === 1 ? "" : "s") + " (sample only; nothing is recorded):");
+    (runnable.length === 1 ? "" : "s") + " (explicit preview; nothing is recorded):");
   for (const gate of runnable) {
-    const cwd = gate.cwd ? resolve(root, gate.cwd) : root;
+    printOracle(gate);
+    if (!approvePreview) {
+      console.log("    NOT RUN: re-run with --preview --approve-preview after review");
+      continue;
+    }
+    if (!approvalExists(gate)) {
+      try {
+        await recordApproval(gate);
+        console.log("    APPROVED: " + approvalPath(gate));
+      } catch (error) {
+        usage("could not record preview approval for " + gate.id + ": " + error.message);
+      }
+    } else {
+      console.log("    ALREADY APPROVED: " + approvalPath(gate));
+    }
+    const cwd = resolvedGateCwd(gate);
     const result = await runner.runCheck({ file: ledgerPath, gate, cwd });
     const outcome = "exit=" + (result.exitCode === null ? "none" : result.exitCode) +
       (result.signal ? " signal=" + result.signal : "") +
@@ -371,7 +502,7 @@ console.log("Draft for " + ledgerLabel + ": " +
   spec.gates.length + " gate(s), " + spec.owns.length + " OWNS path(s)" +
   (spec.needsScope.length ? ", depends on " + spec.needsScope.join(", ") : ", no dependencies"));
 
-if (!noPreview) await preview(guarded.doc);
+if (previewRequested) await preview(guarded.doc);
 
 if (!loaded.confirmed) {
   ensureLineSource();
