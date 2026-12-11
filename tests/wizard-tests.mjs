@@ -87,13 +87,13 @@ const notWritten = (scope) => !existsSync(ledgerFor(scope));
 // --- preview is opt-in and normal runs never execute
 {
   const marker = join(box, "default-preview-marker");
-  const command = "node -e \"require('fs').writeFileSync('" + marker + "','ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
+  const command = "node -e \"require('fs').writeFileSync(process.env.WIZARD_MARKER,'ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
   const result = runWizard({
     scope: "ordinary",
     owns: [],
     needsScope: [],
     gates: [{ id: "r1", title: "side effect free", check: command, expect: "WIZARD_PREVIEW_MET_7" }],
-  });
+  }, { env: { WIZARD_MARKER: marker } });
   check("ordinary authoring leaves command side effects untouched",
     result.status === 0 && existsSync(ledgerFor("ordinary")) &&
     !existsSync(marker),
@@ -101,13 +101,13 @@ const notWritten = (scope) => !existsSync(ledgerFor(scope));
 }
 {
   const marker = join(box, "reviewed-preview-marker");
-  const command = "node -e \"require('fs').writeFileSync('" + marker + "','ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
+  const command = "node -e \"require('fs').writeFileSync(process.env.WIZARD_MARKER,'ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
   const result = runWizard({
     scope: "reviewpreview",
     owns: [],
     needsScope: [],
     gates: [{ id: "r1", title: "reviewed preview", check: command, expect: "WIZARD_PREVIEW_MET_7" }],
-  }, { flags: ["--preview"] });
+  }, { flags: ["--preview"], env: { WIZARD_MARKER: marker } });
   check("preview mode reports exact details but does not execute without approval",
     result.status === 0 && result.stdout.includes("APPROVAL REQUIRED r1") &&
     result.stdout.includes("CHECK: " + command) &&
@@ -121,7 +121,7 @@ const notWritten = (scope) => !existsSync(ledgerFor(scope));
 }
 {
   const marker = join(box, "approved-preview-marker");
-  const command = "node -e \"require('fs').writeFileSync('" + marker + "','ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
+  const command = "node -e \"require('fs').writeFileSync(process.env.WIZARD_MARKER,'ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
   const approvalDir = join(inbox, "approved-preview");
   const result = runWizard({
     scope: "approvedpreview",
@@ -130,7 +130,7 @@ const notWritten = (scope) => !existsSync(ledgerFor(scope));
     gates: [{ id: "r1", title: "approved preview", check: command, expect: "WIZARD_PREVIEW_MET_7" }],
   }, {
     flags: ["--preview", "--approve-preview"],
-    env: { UNIDLE_APPROVAL_DIR: approvalDir },
+    env: { UNIDLE_APPROVAL_DIR: approvalDir, WIZARD_MARKER: marker },
   });
   check("approved preview runs the exact oracle and records the existing approval",
     result.status === 0 && existsSync(marker) &&
