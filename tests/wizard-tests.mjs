@@ -139,6 +139,25 @@ const notWritten = (scope) => !existsSync(ledgerFor(scope));
     existsSync(approvalDir),
     result.stdout + result.stderr);
 }
+{
+  const marker = join(box, "failed-approval-marker");
+  const command = "node -e \"require('fs').writeFileSync(process.env.WIZARD_MARKER,'ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
+  const approvalPath = join(inbox, "approval-path-is-a-file");
+  writeFileSync(approvalPath, "not a directory");
+  const result = runWizard({
+    scope: "approvalfailure",
+    owns: [],
+    needsScope: [],
+    gates: [{ id: "r1", title: "approval must persist", check: command, expect: "WIZARD_PREVIEW_MET_7" }],
+  }, {
+    flags: ["--preview", "--approve-preview"],
+    env: { UNIDLE_APPROVAL_DIR: approvalPath, WIZARD_MARKER: marker },
+  });
+  check("approval storage failure aborts without executing or writing",
+    result.status === 2 && result.stderr.includes("could not record preview approval") &&
+    !existsSync(marker) && notWritten("approvalfailure"),
+    result.stdout + result.stderr);
+}
 
 // --- preview can be disabled explicitly
 {

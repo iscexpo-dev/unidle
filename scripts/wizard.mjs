@@ -465,9 +465,7 @@ async function preview(doc) {
         await recordApproval(gate);
         console.log("    APPROVED: " + approvalPath(gate));
       } catch (error) {
-        console.error("wizard: could not record preview approval for " + gate.id +
-          ": " + error.message);
-        continue;
+        usage("could not record preview approval for " + gate.id + ": " + error.message);
       }
     } else {
       console.log("    ALREADY APPROVED: " + approvalPath(gate));
