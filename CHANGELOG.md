@@ -13,7 +13,8 @@ Notable user-visible changes. Format follows [Keep a Changelog](https://keepacha
 
 ### Added
 
-- Security model coverage for the two newest surfaces: the dashboard TCP server (bind exposure, no auth, same-origin readability) and the wizard's approval-free preview execution.
+- Security model coverage for the two newest surfaces: the dashboard TCP server (bind exposure, no auth, same-origin readability) and wizard preview approval.
+- Wizard command preview is opt-in. Ordinary authoring never executes `CHECK:` commands; `--preview` displays exact execution details and `--approve-preview` records an approval before sampling.
 
 ## [2.2.0] - 2026-08-24
 

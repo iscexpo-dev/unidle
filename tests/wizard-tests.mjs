@@ -45,7 +45,7 @@ function runWizard(spec, options = {}) {
   writeFileSync(file, JSON.stringify(spec));
   return spawnSync(process.execPath,
     [SCRIPT, "--from-json", file, "--root", box, ...(options.flags || [])],
-    { input: options.input || "", encoding: "utf8", env: process.env });
+    { input: options.input || "", encoding: "utf8", env: { ...process.env, ...(options.env || {}) } });
 }
 
 const ledgerFor = (scope) => join(box, ".unidle", scope, "GATES.md");
@@ -78,13 +78,69 @@ const notWritten = (scope) => !existsSync(ledgerFor(scope));
   const lint = doc ? lintDocument(doc) : [];
   check("generated ledger is lint-clean of errors",
     !!doc && doc.errors.length === 0 && !lint.some((finding) => finding.level === "error"));
-  check("preview sampled the real oracle and reported MET",
-    /PREVIEW g1: exit=0; EXPECT=matched/.test(result.stdout) &&
-    result.stdout.includes("sample verdict: MET") &&
-    result.stdout.includes("probe"));
+  check("ordinary authoring has no preview command-execution side effects",
+    result.status === 0 && !result.stdout.includes("PREVIEW ") &&
+    !result.stdout.includes("APPROVAL REQUIRED"),
+    result.stdout + result.stderr);
 }
 
-// --- preview can be disabled
+// --- preview is opt-in and normal runs never execute
+{
+  const marker = join(box, "default-preview-marker");
+  const command = "node -e \"require('fs').writeFileSync('" + marker + "','ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
+  const result = runWizard({
+    scope: "ordinary",
+    owns: [],
+    needsScope: [],
+    gates: [{ id: "r1", title: "side effect free", check: command, expect: "WIZARD_PREVIEW_MET_7" }],
+  });
+  check("ordinary authoring leaves command side effects untouched",
+    result.status === 0 && existsSync(ledgerFor("ordinary")) &&
+    !existsSync(marker),
+    result.stdout + result.stderr);
+}
+{
+  const marker = join(box, "reviewed-preview-marker");
+  const command = "node -e \"require('fs').writeFileSync('" + marker + "','ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
+  const result = runWizard({
+    scope: "reviewpreview",
+    owns: [],
+    needsScope: [],
+    gates: [{ id: "r1", title: "reviewed preview", check: command, expect: "WIZARD_PREVIEW_MET_7" }],
+  }, { flags: ["--preview"] });
+  check("preview mode reports exact details but does not execute without approval",
+    result.status === 0 && result.stdout.includes("APPROVAL REQUIRED r1") &&
+    result.stdout.includes("CHECK: " + command) &&
+    result.stdout.includes("CWD: " + box) &&
+    result.stdout.includes("SHELL:") &&
+    result.stdout.includes("TIMEOUT:") &&
+    result.stdout.includes("PATH:") &&
+    result.stdout.includes("NOT RUN:") &&
+    !existsSync(marker),
+    result.stdout + result.stderr);
+}
+{
+  const marker = join(box, "approved-preview-marker");
+  const command = "node -e \"require('fs').writeFileSync('" + marker + "','ran'); console.log('WIZARD_'+'PREVIEW_MET_7')\"";
+  const approvalDir = join(inbox, "approved-preview");
+  const result = runWizard({
+    scope: "approvedpreview",
+    owns: [],
+    needsScope: [],
+    gates: [{ id: "r1", title: "approved preview", check: command, expect: "WIZARD_PREVIEW_MET_7" }],
+  }, {
+    flags: ["--preview", "--approve-preview"],
+    env: { UNIDLE_APPROVAL_DIR: approvalDir },
+  });
+  check("approved preview runs the exact oracle and records the existing approval",
+    result.status === 0 && existsSync(marker) &&
+    /PREVIEW r1: exit=0; EXPECT=matched/.test(result.stdout) &&
+    result.stdout.includes("APPROVED:") &&
+    existsSync(approvalDir),
+    result.stdout + result.stderr);
+}
+
+// --- preview can be disabled explicitly
 {
   const result = runWizard({
     scope: "noprev",
