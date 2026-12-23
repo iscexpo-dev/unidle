@@ -49,7 +49,9 @@ Treat the served data as public-to-your-machine. Run it only while inspecting, k
 
 ## Wizard previews
 
-The wizard's preview step executes each runnable `CHECK:` immediately after you enter it (or after it is read from `--from-json`) so you can judge its MET/UNMET sample before writing the ledger. Preview execution bypasses the approval ceremony on purpose — nothing is recorded — but it is still arbitrary code running with your permissions. Type or generate CHECK lines only from content you have read. For a spec file authored elsewhere, review every `check` field before passing `--from-json`, or pass `--no-preview` and verify through the checker's normal approval flow instead.
+The wizard does not execute runnable `CHECK:` commands in ordinary authoring or preview generation. Use `--preview` only for an explicit preview. It prints the exact command, working directory, shell, timeout, and inherited `PATH`, but leaves each oracle unexecuted until `--approve-preview` is also supplied. Preview approval uses the same `~/.unidle/approved` model as `gate-check.mjs`, is bound to the exact prospective ledger, gate, command, expectation, CWD, shell, timeout, limits, platform, and `PATH`, and cannot be stored inside the repository.
+
+Preview approval does not snapshot scripts, executables, or dependencies reached transitively by the command. Re-review and reapprove when those invoked files or the execution environment change. An approved preview is a sample and records no ledger evidence; verify the final ledger through `gate-check.mjs --approve` or `gate-check.mjs --reverify`.
 
 ## Installer targets and privacy
 
